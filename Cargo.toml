@@ -43,7 +43,7 @@ rusty_ytdl = { version = "0.7.4", git = "https://github.com/Mithronn/rusty_ytdl"
 regex = "1.12"
 
 # File handling
-walkdir = "2.5"
+walkdir = "3.1"
 tempfile = "3.27"
 dirs = "7.0"
 sha2 = "0.11"
