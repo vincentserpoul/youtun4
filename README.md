@@ -121,6 +121,7 @@ The project uses GitHub Actions for:
 - **CI Pipeline** (`ci.yml`): Format check, clippy, build & test on all platforms
 - **Security Pipeline** (`security.yml`): Dependency audit, license check, secret detection
 - **Release Pipeline** (`release.yml`): Automated builds for Windows, macOS, and Linux
+- **Weekly Release** (`weekly-release.yml`): Updates dependencies every Monday, checks them, and tags a patch release
 
 ## Releases
 

@@ -1,0 +1,169 @@
+---
+# Weekly Dependency Release
+# Updates Cargo.lock, checks the result, then tags a patch release
+
+# The Rust version, components and targets come from rust-toolchain.toml:
+# `rustup toolchain install` with no arguments installs exactly that.
+
+name: Weekly Release
+
+"on":
+  schedule:
+    # Run weekly on Monday at 5am UTC
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ============================================================================
+  # UPDATE AND VERIFY
+  # ============================================================================
+  # Compiles and runs freshly updated third-party code, so this job only gets a
+  # read-only token. The release job below never builds anything.
+  update:
+    name: Update & Verify
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # Tags are needed to compare with the last release
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      # Compared with the last release rather than with HEAD, so an update
+      # already pushed by hand (`just update`) is released too.
+      - name: Update Cargo.lock
+        id: update
+        env:
+          # Same one-week cooldown as dependabot.yml
+          CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: 7 days
+        run: |
+          cargo update
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          if git diff --quiet "v$VERSION" -- Cargo.lock; then
+            echo "Dependencies unchanged since v$VERSION, nothing to release."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cargo-deny
+        if: steps.update.outputs.changed == 'true'
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-deny
+
+      - name: Check advisories, licenses, bans and sources
+        if: steps.update.outputs.changed == 'true'
+        run: cargo deny check
+
+      - name: Install system dependencies
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev
+
+      - name: Run Clippy
+        if: steps.update.outputs.changed == 'true'
+        run: >-
+          cargo clippy --locked --workspace --all-targets --all-features
+          -- -D warnings
+
+      - name: Run tests
+        if: steps.update.outputs.changed == 'true'
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Check WASM UI
+        if: steps.update.outputs.changed == 'true'
+        run: >-
+          cargo check --locked --target wasm32-unknown-unknown
+          -p youtun4-ui --features _wasm_bin
+
+      - name: Upload Cargo.lock
+        if: steps.update.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+
+  # ============================================================================
+  # TAG RELEASE
+  # ============================================================================
+  release:
+    name: Tag Release
+    needs: update
+    if: needs.update.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Push the release commit and tag
+      actions: write  # Start release.yml
+    steps:
+      # Checks out the commit the update job verified. If main has moved since,
+      # the push below is rejected and nothing is released.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install just
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just
+
+      - name: Download Cargo.lock
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-lock
+
+      - name: Commit and tag
+        id: tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Nothing to commit when the update was already pushed by hand
+          if ! git diff --quiet -- Cargo.lock; then
+            git commit -m "chore(deps): update deps" -- Cargo.lock
+          fi
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          NEXT="${VERSION%.*}.$((${VERSION##*.} + 1))"
+          just release "$NEXT"
+          echo "tag=v$NEXT" >> "$GITHUB_OUTPUT"
+
+      - name: Push commit and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh auth setup-git
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+
+      # Tags pushed with GITHUB_TOKEN do not trigger other workflows, so
+      # release.yml has to be started explicitly.
+      - name: Start release pipeline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh workflow run release.yml --ref "$TAG" -f tag="$TAG"
