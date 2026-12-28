@@ -33,7 +33,7 @@ mp3lame-encoder = "0.3"
 # Not used directly: holds mp3lame-encoder's LAME bindings at 0.2.0. 0.2.1 calls
 # __builtin_cpu_supports(), which needs ___cpu_model from compiler-rt; rustc
 # links with -nodefaultlibs, so x86_64-apple-darwin fails to link.
-mp3lame-sys = "=0.2.0"
+mp3lame-sys = "=0.2.1"
 
 [dev-dependencies]
 mockall.workspace = true
